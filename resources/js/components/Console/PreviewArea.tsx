@@ -153,6 +153,143 @@ function SlideThumbnail({ text, theme, textStyle: ts, active, onClick }: {
     );
 }
 
+const fmtTime = (s: number) => {
+    const t = Math.max(0, Math.floor(s || 0));
+    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+};
+
+/** Shared transport bar for Preview and Live (seekable only when onSeek is given). */
+function Transport({ tone, playing, time, duration, onToggle, onRestart, onSkip, onSeek, note }: {
+    tone: 'preview' | 'live';
+    playing: boolean;
+    time: number;
+    duration: number;
+    onToggle: () => void;
+    onRestart?: () => void;
+    onSkip?: (delta: number) => void;
+    onSeek?: (t: number) => void;
+    note?: string;
+}) {
+    const pct = duration ? Math.min(100, (time / duration) * 100) : 0;
+
+    return (
+        <div className={`lc-tp lc-tp-${tone}`}>
+            {onRestart && (
+                <button className="lc-tp-btn" onClick={onRestart} title="Restart from the beginning">
+                    <i className="fa-solid fa-backward-step"></i>
+                </button>
+            )}
+            {onSkip && (
+                <button className="lc-tp-btn lc-tp-skip" onClick={() => onSkip(-10)} title="Back 10 seconds">
+                    <i className="fa-solid fa-rotate-left"></i><span>10</span>
+                </button>
+            )}
+            <button className="lc-tp-play" onClick={onToggle} title={playing ? 'Pause' : 'Play'}>
+                <i className={`fa-solid ${playing ? 'fa-pause' : 'fa-play'}`}></i>
+            </button>
+            {onSkip && (
+                <button className="lc-tp-btn lc-tp-skip" onClick={() => onSkip(10)} title="Forward 10 seconds">
+                    <i className="fa-solid fa-rotate-right"></i><span>10</span>
+                </button>
+            )}
+            <span className="lc-tp-time">{fmtTime(time)}</span>
+            {onSeek ? (
+                <input
+                    type="range"
+                    className="lc-tp-track is-seekable"
+                    style={{ '--pct': `${pct}%` } as React.CSSProperties}
+                    min={0}
+                    max={duration || 1}
+                    step={0.1}
+                    value={time}
+                    onChange={e => onSeek(parseFloat(e.target.value))}
+                />
+            ) : (
+                <div className="lc-tp-track" style={{ '--pct': `${pct}%` } as React.CSSProperties}><div /></div>
+            )}
+            <span className="lc-tp-time lc-tp-remaining">{duration ? `-${fmtTime(duration - time)}` : '--:--'}</span>
+            {note && <span className="lc-tp-note">{note}</span>}
+        </div>
+    );
+}
+
+/** Local playback state for a Preview <video>/<audio> element. */
+function usePreviewPlayer<T extends HTMLMediaElement>(ref: React.RefObject<T | null>, initialDuration = 0) {
+    const [playing, setPlaying] = useState(false);
+    const [time, setTime]       = useState(0);
+    const [duration, setDur]    = useState(initialDuration);
+
+    const events = {
+        onLoadedMetadata: (e: React.SyntheticEvent<T>) => { const d = e.currentTarget.duration; if (isFinite(d)) setDur(d); },
+        onTimeUpdate:     (e: React.SyntheticEvent<T>) => setTime(e.currentTarget.currentTime),
+        onPlay:  () => setPlaying(true),
+        onPause: () => setPlaying(false),
+        onEnded: () => setPlaying(false),
+    };
+    const toggle = () => {
+        const el = ref.current;
+        if (!el) return;
+        if (el.paused) el.play().catch(() => {}); else el.pause();
+    };
+    const seek = (t: number) => { if (ref.current) ref.current.currentTime = t; setTime(t); };
+
+    return { playing, time, duration, events, toggle, seek };
+}
+
+/** Preview of a staged media file. Video: muted, free scrubbing. Audio: simple local player. */
+function PreviewMediaScreen({ file, outputRatio, volume }: { file: MediaFile; outputRatio: string; volume: number }) {
+    if (file.type === 'video') return <VideoPreview file={file} outputRatio={outputRatio} />;
+    if (file.type === 'audio') return <AudioPreview file={file} volume={volume} />;
+    return <MediaScreen file={file} outputRatio={outputRatio} />;
+}
+
+function VideoPreview({ file, outputRatio }: { file: MediaFile; outputRatio: string }) {
+    const ref = useRef<HTMLVideoElement>(null);
+    const p = usePreviewPlayer(ref, file.duration_seconds ?? 0);
+
+    return (
+        <>
+            <div className="lc-preview-screen lc-media-screen lc-video-screen" onClick={p.toggle}>
+                <div className="lc-media-slide" style={{ aspectRatio: outputRatio }}>
+                    <video ref={ref} src={file.url} className="lc-media-img" muted playsInline preload="metadata" {...p.events} />
+                </div>
+                {!p.playing && <div className="lc-tp-bigplay"><i className="fa-solid fa-play"></i></div>}
+            </div>
+            <Transport tone="preview" playing={p.playing} time={p.time} duration={p.duration} onToggle={p.toggle} onSeek={p.seek} note="Muted" />
+        </>
+    );
+}
+
+function AudioPreview({ file, volume }: { file: MediaFile; volume: number }) {
+    const ref = useRef<HTMLAudioElement>(null);
+    const p = usePreviewPlayer(ref, file.duration_seconds ?? 0);
+
+    useEffect(() => { if (ref.current) ref.current.volume = volume; }, [volume]);
+
+    return (
+        <>
+            <div className="lc-preview-screen lc-audio-preview">
+                <audio ref={ref} src={file.url} preload="metadata" {...p.events} />
+                <div className={`lc-audio-disc${p.playing ? ' spinning' : ''}`}><i className="fa-solid fa-music"></i></div>
+                <div className="lc-audio-title" title={file.title}>{file.title}</div>
+                <div className="lc-audio-note">Plays on this computer only, not on Live</div>
+            </div>
+            <Transport tone="preview" playing={p.playing} time={p.time} duration={p.duration} onToggle={p.toggle} onSeek={p.seek} />
+        </>
+    );
+}
+
+/** Muted copy of the live video shown on the console's Live monitor. */
+function LiveVideoMirror({ file, outputRatio, videoRef }: { file: MediaFile; outputRatio: string; videoRef: React.RefObject<HTMLVideoElement | null> }) {
+    return (
+        <div className="lc-preview-screen lc-media-screen lc-video-screen">
+            <div className="lc-media-slide" style={{ aspectRatio: outputRatio }}>
+                <video ref={videoRef} src={file.url} className="lc-media-img" muted autoPlay playsInline loop={file.is_looping} />
+            </div>
+        </div>
+    );
+}
+
 function MediaScreen({ file, outputRatio }: { file: MediaFile; outputRatio: string }) {
     return (
         <div className="lc-preview-screen lc-media-screen">
@@ -175,8 +312,9 @@ function DeckSlideScreen({ url, alt, outputRatio }: { url: string; alt: string; 
     );
 }
 
-function renderLiveScreen(snapshot: LiveSnapshot, liveMedia: MediaFile | null, isBlank: boolean, liveMediaKey: number, blankTheme: ThemeData | null, outputRatio: string, textStyle: TextStyleData) {
+function renderLiveScreen(snapshot: LiveSnapshot, liveMedia: MediaFile | null, isBlank: boolean, liveMediaKey: number, blankTheme: ThemeData | null, outputRatio: string, textStyle: TextStyleData, mirrorRef: React.RefObject<HTMLVideoElement | null>) {
     if (isBlank)    return <SlideCanvas label={null} text="" blank songTitle="" theme={blankTheme} textStyle={textStyle} outputRatio={outputRatio} />;
+    if (liveMedia?.type === 'video') return <LiveVideoMirror key={liveMediaKey} file={liveMedia} outputRatio={outputRatio} videoRef={mirrorRef} />;
     if (liveMedia)  return <MediaScreen key={liveMediaKey} file={liveMedia} outputRatio={outputRatio} />;
     if (!snapshot)  return <div className="lc-preview-screen is-blank" />;
 
@@ -190,13 +328,14 @@ function renderLiveScreen(snapshot: LiveSnapshot, liveMedia: MediaFile | null, i
     return <SlideCanvas label={slide.label} text={slide.content} blank={isBlank} songTitle={snapshot.song.title} theme={snapshot.song.theme} textStyle={textStyle} outputRatio={outputRatio} />;
 }
 
-export default function PreviewArea({ selectedSong, selectedVerse, selectedDeck, volume, onVolumeChange, hasActiveAudio, liveMedia, liveMediaKey, onMediaLive, blankTheme, outputRatio, textStyle }: {
+export default function PreviewArea({ selectedSong, selectedVerse, selectedDeck, previewMedia, previewMediaKey, volume, onVolumeChange, liveMedia, liveMediaKey, onMediaLive, blankTheme, outputRatio, textStyle }: {
     selectedSong: SelectedSong | null;
     selectedVerse: SavedVerse | null;
     selectedDeck: SlideDeck | null;
+    previewMedia: MediaFile | null;
+    previewMediaKey: number;
     volume: number;
     onVolumeChange: (v: number) => void;
-    hasActiveAudio: boolean;
     liveMedia: MediaFile | null;
     liveMediaKey: number;
     onMediaLive: (file: MediaFile | null) => void;
@@ -222,7 +361,7 @@ export default function PreviewArea({ selectedSong, selectedVerse, selectedDeck,
             return { type: 'state', content: { kind: 'slide', label: null, text: '', songTitle: '', theme: blankTheme ? { css_bg: blankTheme.css_bg, text_color: blankTheme.text_color } : null, blank: true, textStyle: ts }, outputRatio };
         }
         if (liveMedia) {
-            return { type: 'state', content: { kind: 'media', url: liveMedia.url, title: liveMedia.title }, outputRatio };
+            return { type: 'state', content: { kind: 'media', mediaType: liveMedia.type === 'video' ? 'video' : 'image', key: liveMediaKey, loop: liveMedia.is_looping, url: liveMedia.url, title: liveMedia.title }, outputRatio };
         }
         if (liveSnapshot?.kind === 'verse') {
             const { verse } = liveSnapshot;
@@ -233,20 +372,95 @@ export default function PreviewArea({ selectedSong, selectedVerse, selectedDeck,
             return { type: 'state', content: slide ? { kind: 'slide', label: slide.label, text: slide.content, songTitle: liveSnapshot.song.title, theme: liveSnapshot.song.theme, blank: false, textStyle: ts } : null, outputRatio };
         }
         return { type: 'state', content: null, outputRatio };
-    }, [isBlank, liveMedia, liveSnapshot, outputRatio, blankTheme, textStyle]);
+    }, [isBlank, liveMedia, liveMediaKey, liveSnapshot, outputRatio, blankTheme, textStyle]);
+
+    // ── Live video ──
+    // The Live window plays the real video (with sound) and reports its position;
+    // the console's Live monitor shows a muted mirror that follows it. With no Live
+    // window open, the mirror is the clock.
+    const isLiveVideo = !isBlank && liveMedia?.type === 'video';
+    const mirrorRef   = useRef<HTMLVideoElement | null>(null);
+    const liveStatus  = useRef<{ key: number; time: number; duration: number; paused: boolean; ended: boolean; at: number } | null>(null);
+    const [vid, setVid] = useState({ time: 0, duration: 0, paused: false });
+    const volumeRef      = useRef(volume);
+    const isLiveVideoRef = useRef(isLiveVideo);
+
+    const videoSource = useCallback(() => {
+        const s = liveStatus.current;
+        if (s && s.key === liveMediaKey && Date.now() - s.at < 1500) return { ...s, fromLive: true };
+        const m = mirrorRef.current;
+        return m ? { time: m.currentTime, duration: isFinite(m.duration) ? m.duration : 0, paused: m.paused, ended: m.ended, fromLive: false } : null;
+    }, [liveMediaKey]);
+
+    const sendVideoCmd = useCallback((cmd: 'play' | 'pause' | 'seek', time?: number) => {
+        channelRef.current?.postMessage({ type: 'video-cmd', key: liveMediaKey, cmd, time });
+        const m = mirrorRef.current;
+        if (!m) return;
+        if (time !== undefined) m.currentTime = time;
+        if (cmd === 'play') m.play().catch(() => {});
+        if (cmd === 'pause') m.pause();
+    }, [liveMediaKey]);
+
+    const finishVideo = useCallback(() => {
+        onMediaLive(null);
+        setIsBlank(true);
+    }, [onMediaLive]);
+
+    useEffect(() => {
+        if (!isLiveVideo) return;
+        const tick = () => {
+            const src = videoSource();
+            if (!src) return;
+            const m = mirrorRef.current;
+            if (src.fromLive && m) {
+                if (Math.abs(m.currentTime - src.time) > 0.4) m.currentTime = src.time;
+                if (src.paused && !m.paused) m.pause();
+                if (!src.paused && m.paused && !src.ended) m.play().catch(() => {});
+            }
+            setVid({ time: src.time, duration: src.duration, paused: src.paused });
+            if (src.ended && !liveMedia?.is_looping) finishVideo();
+        };
+        const id = setInterval(tick, 250);
+        return () => clearInterval(id);
+    }, [isLiveVideo, videoSource, finishVideo, liveMedia]);
+
+    const videoToggle  = () => sendVideoCmd(vid.paused ? 'play' : 'pause');
+    const videoRestart = () => sendVideoCmd('play', 0);
+    const videoSkip    = (delta: number) => {
+        const src = videoSource();
+        if (!src) return;
+        const max = src.duration ? src.duration - 0.25 : src.time + delta;
+        sendVideoCmd(src.paused ? 'pause' : 'play', Math.max(0, Math.min(max, src.time + delta)));
+    };
 
     useEffect(() => {
         const ch = new BroadcastChannel('lifecast-live');
         channelRef.current = ch;
         ch.onmessage = (e) => {
-            if (e.data?.type === 'request-state') ch.postMessage(buildMessage());
+            if (e.data?.type === 'request-state') {
+                ch.postMessage(buildMessage());
+                ch.postMessage({ type: 'volume', value: volumeRef.current });
+                // A Live window opened mid-video joins at the current position
+                const m = mirrorRef.current;
+                if (m && isLiveVideoRef.current) {
+                    ch.postMessage({ type: 'video-cmd', key: liveMediaKey, cmd: m.paused ? 'pause' : 'play', time: m.currentTime });
+                }
+            } else if (e.data?.type === 'video-status') {
+                liveStatus.current = { ...e.data, at: Date.now() };
+            }
         };
         return () => { ch.close(); channelRef.current = null; };
-    }, [buildMessage]);
+    }, [buildMessage, liveMediaKey]);
 
     useEffect(() => {
         channelRef.current?.postMessage(buildMessage());
     }, [buildMessage]);
+
+    useEffect(() => { isLiveVideoRef.current = isLiveVideo; }, [isLiveVideo]);
+    useEffect(() => {
+        volumeRef.current = volume;
+        channelRef.current?.postMessage({ type: 'volume', value: volume });
+    }, [volume]);
 
     useEffect(() => {
         const offStart  = router.on('start',  () => setNavigating(true));
@@ -272,7 +486,11 @@ export default function PreviewArea({ selectedSong, selectedVerse, selectedDeck,
         if (liveMedia) setIsBlank(false);
     }, [liveMedia]);
 
-    const isDeckMode = !!selectedDeck && selectedDeck.status === 'ready' && selectedDeck.slides.length > 0;
+    const isDeckMode = !previewMedia && !!selectedDeck && selectedDeck.status === 'ready' && selectedDeck.slides.length > 0;
+    const isMediaMode = !!previewMedia;
+
+    // Bumped to reset the Preview video to the start after it's sent live
+    const [previewReset, setPreviewReset] = useState(0);
 
     const sendLive = (snapshot: LiveSnapshot) => {
         setLiveSnapshot(snapshot);
@@ -317,7 +535,11 @@ export default function PreviewArea({ selectedSong, selectedVerse, selectedDeck,
     };
 
     const handleSendLive = () => {
-        if (isDeckMode) {
+        if (previewMedia) {
+            if (previewMedia.type === 'audio') return;
+            onMediaLive(previewMedia);
+            if (previewMedia.type === 'video') setPreviewReset(n => n + 1);
+        } else if (isDeckMode) {
             sendDeckSlideLive(activeDeckSlide);
             // advance deck slide
             const next = Math.min(selectedDeck!.slides.length - 1, activeDeckSlide + 1);
@@ -334,6 +556,18 @@ export default function PreviewArea({ selectedSong, selectedVerse, selectedDeck,
             }
         }
     };
+
+    // Blank stops a live video (it doesn't resume on Unblank)
+    const handleBlank = () => {
+        if (!isBlank && liveMedia?.type === 'video') {
+            onMediaLive(null);
+            setIsBlank(true);
+            return;
+        }
+        setIsBlank(v => !v);
+    };
+
+    const hasSound = previewMedia?.type === 'audio' || isLiveVideo;
 
     const handlePrev = () => {
         if (isDeckMode) {
@@ -366,7 +600,9 @@ export default function PreviewArea({ selectedSong, selectedVerse, selectedDeck,
     const verseMeta    = selectedVerse?.translation ?? '';
 
     let previewScreen: React.ReactNode;
-    if (isDeckMode) {
+    if (previewMedia) {
+        previewScreen = <PreviewMediaScreen key={`${previewMediaKey}-${previewReset}`} file={previewMedia} outputRatio={outputRatio} volume={volume} />;
+    } else if (isDeckMode) {
         const ds = selectedDeck!.slides[activeDeckSlide];
         previewScreen = <DeckSlideScreen url={ds.url} alt={`Slide ${ds.sort_order}`} outputRatio={outputRatio} />;
     } else if (selectedVerse) {
@@ -428,7 +664,7 @@ export default function PreviewArea({ selectedSong, selectedVerse, selectedDeck,
     }
 
     // ── Empty state ──
-    if (!selectedVerse && !selectedDeck && slides.length === 0 && !liveMedia && !liveSnapshot) {
+    if (!previewMedia && !selectedVerse && !selectedDeck && slides.length === 0 && !liveMedia && !liveSnapshot) {
         return (
             <div className="lc-preview-area" style={{ alignItems: 'center', justifyContent: 'center' }}>
                 <span style={{ color: 'var(--lc-text-muted)', fontSize: '.85rem', fontFamily: 'Poppins, sans-serif' }}>
@@ -438,15 +674,15 @@ export default function PreviewArea({ selectedSong, selectedVerse, selectedDeck,
         );
     }
 
-    const prevDisabled = isDeckMode ? activeDeckSlide === 0 : (!selectedSong || previewIdx === 0);
-    const nextDisabled = isDeckMode
+    const prevDisabled = isMediaMode || (isDeckMode ? activeDeckSlide === 0 : (!selectedSong || previewIdx === 0));
+    const nextDisabled = isMediaMode || (isDeckMode
         ? activeDeckSlide >= selectedDeck!.slides.length - 1
-        : (!selectedSong || previewIdx === slides.length - 1);
+        : (!selectedSong || previewIdx === slides.length - 1));
 
-    const showSlideList = isDeckMode || selectedVerse !== null || slides.length > 0;
+    const showSlideList = !isMediaMode && (isDeckMode || selectedVerse !== null || slides.length > 0);
 
     // Show processing/failed message instead of slide list when deck isn't ready
-    const deckNotReady = !!selectedDeck && !isDeckMode;
+    const deckNotReady = !isMediaMode && !!selectedDeck && !isDeckMode;
 
     return (
         <div className="lc-preview-area">
@@ -495,7 +731,18 @@ export default function PreviewArea({ selectedSong, selectedVerse, selectedDeck,
                                 {isOnAir ? 'ON AIR' : 'OFFLINE'}
                             </span>
                         </div>
-                        {renderLiveScreen(liveSnapshot, liveMedia, isBlank, liveMediaKey, blankTheme, outputRatio, textStyle)}
+                        {renderLiveScreen(liveSnapshot, liveMedia, isBlank, liveMediaKey, blankTheme, outputRatio, textStyle, mirrorRef)}
+                        {isLiveVideo && (
+                            <Transport
+                                tone="live"
+                                playing={!vid.paused}
+                                time={vid.time}
+                                duration={vid.duration}
+                                onToggle={videoToggle}
+                                onRestart={videoRestart}
+                                onSkip={videoSkip}
+                            />
+                        )}
                     </div>
 
                 </div>
@@ -515,15 +762,20 @@ export default function PreviewArea({ selectedSong, selectedVerse, selectedDeck,
                         <button className="lc-ctrl-btn" onClick={handlePrev} disabled={prevDisabled}><i className="fa-solid fa-caret-left"></i> Prev</button>
                         <button className="lc-ctrl-btn" onClick={handleNext} disabled={nextDisabled}>Next <i className="fa-solid fa-caret-right"></i></button>
                         <div className="lc-ctrl-divider" />
-                        <button className="lc-ctrl-btn btn-blank" onClick={() => setIsBlank(v => !v)}>
+                        <button className="lc-ctrl-btn btn-blank" onClick={handleBlank}>
                             <i className="fa-solid fa-stop"></i> {isBlank ? 'Unblank' : 'Blank Live'}
                         </button>
-                        <button className="lc-ctrl-btn btn-live" onClick={handleSendLive}>
+                        <button
+                            className="lc-ctrl-btn btn-live"
+                            onClick={handleSendLive}
+                            disabled={previewMedia?.type === 'audio'}
+                            title={previewMedia?.type === 'audio' ? 'Audio plays from Preview only' : undefined}
+                        >
                             <i className="fa-solid fa-play"></i> Send to Live
                         </button>
                     </div>
                     <div className="lc-ctrl-right">
-                        <div className={`lc-vol-ctrl${hasActiveAudio ? '' : ' disabled'}`}>
+                        <div className={`lc-vol-ctrl${hasSound ? '' : ' disabled'}`} title="Volume for Preview audio and the Live video">
                             <i className="fa-solid fa-volume-low"></i>
                             <input
                                 type="range"
@@ -532,7 +784,7 @@ export default function PreviewArea({ selectedSong, selectedVerse, selectedDeck,
                                 max={1}
                                 step={0.01}
                                 value={volume}
-                                disabled={!hasActiveAudio}
+                                disabled={!hasSound}
                                 onChange={e => onVolumeChange(parseFloat(e.target.value))}
                             />
                         </div>

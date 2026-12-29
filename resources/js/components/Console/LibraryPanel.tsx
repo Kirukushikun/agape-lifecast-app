@@ -1,7 +1,7 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import {
     Music, BookOpen, Film, Image, Headphones, FileText,
-    FolderPlus, Upload, Plus, ChevronDown, SkipBack, SkipForward, Play, Pause,
+    FolderPlus, Upload, Plus, ChevronDown,
     Pencil, Trash2,
 } from 'lucide-react';
 import { router, useForm } from '@inertiajs/react';
@@ -59,7 +59,7 @@ function mediaIconClass(type: MediaFile['type']) {
     return 'lc-icon-image';
 }
 
-export default function LibraryPanel({ songFolders, uncategorizedSongs, verseFolders, savedVerses, mediaFolders, uncategorizedMedia, slideDeckFolders, uncategorizedDecks, activeSongId, activeVerseId, activeDeckId, selectedSong, onVerseSelect, onSongSelect, onDeckSelect, volume, onHasAudioChange, onMediaLive, liveMedia, scheduleMedia }: { songFolders: SongFolder[]; uncategorizedSongs: SongItem[]; verseFolders: VerseFolder[]; savedVerses: SavedVerse[]; mediaFolders: MediaFolder[]; uncategorizedMedia: MediaFile[]; slideDeckFolders: SlideDeckFolder[]; uncategorizedDecks: SlideDeck[]; activeSongId: number | null; activeVerseId: number | null; activeDeckId: number | null; selectedSong: SelectedSong | null; onVerseSelect: (verse: SavedVerse) => void; onSongSelect: () => void; onDeckSelect: (deck: SlideDeck | null) => void; volume: number; onHasAudioChange: (v: boolean) => void; onMediaLive: (file: MediaFile | null) => void; liveMedia: MediaFile | null; scheduleMedia: { file: MediaFile; n: number } | null }) {
+export default function LibraryPanel({ songFolders, uncategorizedSongs, verseFolders, savedVerses, mediaFolders, uncategorizedMedia, slideDeckFolders, uncategorizedDecks, activeSongId, activeVerseId, activeDeckId, selectedSong, onVerseSelect, onSongSelect, onDeckSelect, activeMediaId, onMediaSelect }: { songFolders: SongFolder[]; uncategorizedSongs: SongItem[]; verseFolders: VerseFolder[]; savedVerses: SavedVerse[]; mediaFolders: MediaFolder[]; uncategorizedMedia: MediaFile[]; slideDeckFolders: SlideDeckFolder[]; uncategorizedDecks: SlideDeck[]; activeSongId: number | null; activeVerseId: number | null; activeDeckId: number | null; selectedSong: SelectedSong | null; onVerseSelect: (verse: SavedVerse) => void; onSongSelect: () => void; onDeckSelect: (deck: SlideDeck | null) => void; activeMediaId: number | null; onMediaSelect: (file: MediaFile) => void }) {
 
     const selectSong = (id: number) => {
         onSongSelect();
@@ -119,23 +119,10 @@ export default function LibraryPanel({ songFolders, uncategorizedSongs, verseFol
     const [mediaToDelete, setMediaToDelete]                   = useState<MediaFile | null>(null);
     const [mediaCtx, setMediaCtx]                             = useState<{ x: number; y: number; file: MediaFile; folderId: number | null } | null>(null);
     const [collapsedMediaFolders, setCollapsedMediaFolders]   = useState<Set<number>>(new Set());
-    const [selectedMedia, setSelectedMedia]                   = useState<MediaFile | null>(null);
     const mediaFolderForm = useForm({ name: '' });
-
-    // ── Media player state ──
-    const audioRef       = useRef<HTMLAudioElement>(null);
-    const scrubRef       = useRef<HTMLInputElement>(null);
-    const isScrubbingRef = useRef(false);
-    const [isPlaying, setIsPlaying]     = useState(false);
-    const [currentTime, setCurrentTime] = useState(0);
-    const [duration, setDuration]       = useState(0);
-
-    // Derived — true only when the item currently in the SMP is also on the live screen
-    const isCurrentMediaLive = !!selectedMedia && selectedMedia.id === liveMedia?.id;
 
     // ── Layout state ──
     const [activeTab, setActiveTab]     = useState<Tab>('songs');
-    const [smpExpanded, setSmpExpanded] = useState(false);
 
     // ── Song handlers ──
     useEffect(() => {
@@ -220,112 +207,8 @@ export default function LibraryPanel({ songFolders, uncategorizedSongs, verseFol
         setVerseCtx({ x: e.clientX, y: e.clientY, verse, folderId });
     };
 
-    // ── Media handlers ──
-    useEffect(() => {
-        audioRef.current?.pause();
-        setIsPlaying(false);
-        setCurrentTime(0);
-        setDuration(0);
-        if (scrubRef.current) scrubRef.current.value = '0';
-        onHasAudioChange(!!selectedMedia && selectedMedia.type === 'audio');
-    }, [selectedMedia?.id]);
-
-    useEffect(() => {
-        if (!scheduleMedia) return;
-        setSelectedMedia(scheduleMedia.file);
-        setActiveTab('media');
-        setSmpExpanded(true);
-    }, [scheduleMedia]); // eslint-disable-line react-hooks/exhaustive-deps
-
-    // Native scrubber — bypasses React's synthetic event system so dragging
-    // while playing doesn't fight React re-renders.
-    useEffect(() => {
-        const el = scrubRef.current;
-        if (!el) return;
-
-        const onInput  = () => {
-            const t = parseFloat(el.value);
-            const media = audioRef.current;
-            if (media) media.currentTime = t;
-            setCurrentTime(t);
-        };
-        const onStart  = () => { isScrubbingRef.current = true; };
-        const onEnd    = () => { isScrubbingRef.current = false; };
-
-        el.addEventListener('input', onInput);
-        el.addEventListener('mousedown', onStart);
-        el.addEventListener('touchstart', onStart, { passive: true });
-        document.addEventListener('mouseup', onEnd);
-        document.addEventListener('touchend', onEnd);
-
-        return () => {
-            el.removeEventListener('input', onInput);
-            el.removeEventListener('mousedown', onStart);
-            el.removeEventListener('touchstart', onStart);
-            document.removeEventListener('mouseup', onEnd);
-            document.removeEventListener('touchend', onEnd);
-        };
-    }, [selectedMedia?.id]);
-
-    const handleMediaSelect = (file: MediaFile) => {
-        if (file.type === 'video') {
-            window.open(file.url, '_blank', 'noopener,noreferrer');
-            return;
-        }
-        setSelectedMedia(file);
-        setSmpExpanded(true);
-    };
-
-    // Images only can go live; audio and video are excluded
-    const handleToggleLive = () => {
-        if (!selectedMedia || selectedMedia.type !== 'image') return;
-        if (isCurrentMediaLive) {
-            onMediaLive(null);
-        } else {
-            onMediaLive(selectedMedia);
-        }
-    };
-
-    const handlePlayPause = () => {
-        const el = audioRef.current;
-        if (!el) return;
-        if (isPlaying) {
-            el.pause();
-            setIsPlaying(false);
-        } else {
-            el.play().catch(() => {});
-            setIsPlaying(true);
-        }
-    };
-
-    const handleTimeUpdate = (e: React.SyntheticEvent<HTMLAudioElement>) => {
-        const t = e.currentTarget.currentTime;
-        if (!isScrubbingRef.current) {
-            setCurrentTime(t);
-            if (scrubRef.current) scrubRef.current.value = String(t);
-        }
-        if (duration === 0) {
-            const d = e.currentTarget.duration;
-            if (isFinite(d) && d > 0) setDuration(d);
-        }
-    };
-
-    const handleLoadedMetadata = (e: React.SyntheticEvent<HTMLAudioElement>) => {
-        const d = e.currentTarget.duration;
-        if (isFinite(d) && d > 0) setDuration(d);
-        e.currentTarget.volume = volume;
-    };
-
-    useEffect(() => {
-        if (audioRef.current) audioRef.current.volume = volume;
-    }, [volume]);
-
-    const handleEnded = () => setIsPlaying(false);
-
-    const formatTime = (s: number) => {
-        const m = Math.floor(s / 60);
-        return `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-    };
+    // ── Media handlers ── (clicking loads the file into Preview)
+    const handleMediaSelect = (file: MediaFile) => onMediaSelect(file);
 
     const toggleMediaFolder = (id: number) =>
         setCollapsedMediaFolders(prev => {
@@ -543,7 +426,7 @@ export default function LibraryPanel({ songFolders, uncategorizedSongs, verseFol
                                 {folder.files.map(file => (
                                     <div
                                         key={file.id}
-                                        className={`lc-library-item${selectedMedia?.id === file.id ? ' active' : ''}`}
+                                        className={`lc-library-item${activeMediaId === file.id ? ' active' : ''}`}
                                         onClick={() => handleMediaSelect(file)}
                                         onContextMenu={e => handleMediaRightClick(e, file, folder.id)}
                                     >
@@ -566,7 +449,7 @@ export default function LibraryPanel({ songFolders, uncategorizedSongs, verseFol
                     {uncategorizedMedia.map(file => (
                         <div
                             key={file.id}
-                            className={`lc-library-item lc-item-root${selectedMedia?.id === file.id ? ' active' : ''}`}
+                            className={`lc-library-item lc-item-root${activeMediaId === file.id ? ' active' : ''}`}
                             onClick={() => handleMediaSelect(file)}
                             onContextMenu={e => handleMediaRightClick(e, file, null)}
                         >
@@ -656,103 +539,6 @@ export default function LibraryPanel({ songFolders, uncategorizedSongs, verseFol
                     )}
                 </div>
             )}
-
-            {/* ── Sidebar Media Player ── */}
-            <div className={`lc-smp${smpExpanded ? ' expanded' : ''}`}>
-                <div className="lc-smp-handle" onClick={() => setSmpExpanded(e => !e)}>
-                    <span className="lc-smp-handle-label">Media Player</span>
-                    <span className="lc-smp-chevron"><ChevronDown /></span>
-                </div>
-                <div className="lc-smp-body">
-
-                    {/* Screen */}
-                    <div className="lc-smp-screen">
-                        {!selectedMedia && (
-                            <div className="lc-smp-placeholder">
-                                <Film />
-                                <span>No media loaded</span>
-                            </div>
-                        )}
-                        {selectedMedia?.type === 'image' && (
-                            <img src={selectedMedia.url} alt={selectedMedia.title} className="lc-smp-image" />
-                        )}
-                        {selectedMedia?.type === 'audio' && (
-                            <>
-                                <div className="lc-smp-audio-bg">
-                                    <Headphones size={32} />
-                                    <span className="lc-smp-audio-title">{selectedMedia.title}</span>
-                                </div>
-                                <audio
-                                    ref={audioRef}
-                                    src={selectedMedia.url}
-                                    preload="metadata"
-                                    onTimeUpdate={handleTimeUpdate}
-                                    onLoadedMetadata={handleLoadedMetadata}
-                                    onEnded={handleEnded}
-                                />
-                            </>
-                        )}
-                        {isCurrentMediaLive && <div className="lc-smp-live-bar">● LIVE</div>}
-                    </div>
-
-                    {/* File info (not shown for audio since audio bg already shows title) */}
-                    {selectedMedia && selectedMedia.type !== 'audio' && (
-                        <div className="lc-smp-info">
-                            <span className="lc-smp-info-title">{selectedMedia.title}</span>
-                            <span className="lc-smp-info-badge">{selectedMedia.extension.toUpperCase()}</span>
-                        </div>
-                    )}
-
-                    {/* Scrubber — audio only */}
-                    {selectedMedia?.type === 'audio' && (
-                        <div className="lc-smp-scrubber">
-                            <span className="lc-smp-time">{formatTime(currentTime)}</span>
-                            <input
-                                ref={scrubRef}
-                                type="range"
-                                className="lc-smp-range"
-                                min={0}
-                                max={duration || 1}
-                                step={0.01}
-                                defaultValue={0}
-                            />
-                            <span className="lc-smp-time">{formatTime(duration)}</span>
-                        </div>
-                    )}
-
-                    {/* Controls */}
-                    <div className="lc-smp-controls">
-                        {selectedMedia?.type === 'audio' && (
-                            <>
-                                <button className="lc-smp-btn" onClick={() => {
-                                    const el = audioRef.current;
-                                    if (el) el.currentTime = Math.max(0, el.currentTime - 10);
-                                }}>
-                                    <SkipBack />
-                                </button>
-                                <button className="lc-smp-btn" onClick={handlePlayPause}>
-                                    {isPlaying ? <Pause /> : <Play />}
-                                </button>
-                                <button className="lc-smp-btn" onClick={() => {
-                                    const el = audioRef.current;
-                                    if (el) el.currentTime = Math.min(duration, el.currentTime + 10);
-                                }}>
-                                    <SkipForward />
-                                </button>
-                            </>
-                        )}
-                        <div className="lc-smp-spacer" />
-                        <button
-                            className={`lc-smp-send-btn${isCurrentMediaLive ? ' active' : ''}`}
-                            onClick={handleToggleLive}
-                            disabled={!selectedMedia || selectedMedia.type !== 'image'}
-                        >
-                            {isCurrentMediaLive ? 'On Live' : 'Send Live'}
-                        </button>
-                    </div>
-
-                </div>
-            </div>
 
         </aside>
 

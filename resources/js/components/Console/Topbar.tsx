@@ -36,6 +36,25 @@ export default function Topbar() {
             .catch(() => {});
     }, []);
 
+    // Is a Live window open? It sends a heartbeat every second over the live channel.
+    const [liveOpen, setLiveOpen] = useState(false);
+
+    useEffect(() => {
+        const ch = new BroadcastChannel('lifecast-live');
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        ch.addEventListener('message', (e: MessageEvent) => {
+            if (e.data?.type === 'live-alive' || e.data?.type === 'request-state') {
+                setLiveOpen(true);
+                clearTimeout(timer);
+                timer = setTimeout(() => setLiveOpen(false), 2500);
+            } else if (e.data?.type === 'live-bye') {
+                clearTimeout(timer);
+                setLiveOpen(false);
+            }
+        });
+        return () => { clearTimeout(timer); ch.close(); };
+    }, []);
+
     const openLive = () => {
         if (displays) {
             fetch('/native/live/open', { method: 'POST', headers: xsrfHeaders(), credentials: 'same-origin' });
@@ -45,16 +64,38 @@ export default function Topbar() {
     };
 
     const closeLive = () => {
-        fetch('/native/live/close', { method: 'POST', headers: xsrfHeaders(), credentials: 'same-origin' });
+        if (displays) {
+            fetch('/native/live/close', { method: 'POST', headers: xsrfHeaders(), credentials: 'same-origin' });
+        } else {
+            const ch = new BroadcastChannel('lifecast-live');
+            ch.postMessage({ type: 'live-close' });
+            ch.close();
+        }
+        setLiveOpen(false);
     };
 
     const selectDisplay = (id: number | string) => {
+        setScreenMenu(false);
         fetch('/native/display', {
             method: 'POST', headers: xsrfHeaders(), credentials: 'same-origin', body: JSON.stringify({ id }),
         })
             .then(r => (r.ok ? r.json() : null))
-            .then(d => { if (d) setDisplays(d.displays); });
+            .then(d => {
+                if (!d) return;
+                setDisplays(d.displays);
+                if (liveOpen) openLive(); // move the open Live window to the new monitor
+            });
     };
+
+    const [screenMenu, setScreenMenu] = useState(false);
+    const screenRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (!screenMenu) return;
+        const off = (e: MouseEvent) => { if (!screenRef.current?.contains(e.target as Node)) setScreenMenu(false); };
+        document.addEventListener('mousedown', off);
+        return () => document.removeEventListener('mousedown', off);
+    }, [screenMenu]);
+    const target = displays?.find(d => d.selected) ?? null;
 
     const isDark = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 
@@ -116,8 +157,9 @@ export default function Topbar() {
             { label: 'Import Schedule' },
         ],
         display: [
-            { label: 'Show Live Output', action: () => { closeMenu(); openLive(); } },
-            ...(displays ? [{ label: 'Close Live Output (Esc)', action: () => { closeMenu(); closeLive(); } } as MenuItem] : []),
+            liveOpen
+                ? { label: 'Close Live Output (Esc)', action: () => { closeMenu(); closeLive(); } }
+                : { label: 'Show Live Output', action: () => { closeMenu(); openLive(); } },
             ...(displays && displays.length > 0 ? [
                 { separator: true } as MenuItem,
                 { label: 'Live output on:' },
@@ -189,13 +231,49 @@ export default function Topbar() {
             <div className="lc-actions">
                 {importing && <span className="lc-import-status">Importing…</span>}
 
-                <button
-                    className="lc-btn-open-live"
-                    onClick={openLive}
-                >
-                    <span className="lc-live-dot" />
-                    Open Live Window
-                </button>
+                {displays && displays.length > 0 && (
+                    <div className="lc-screen-pick" ref={screenRef}>
+                        <button
+                            type="button"
+                            className={`lc-screen-btn${liveOpen ? ' is-live' : ''}`}
+                            onClick={() => setScreenMenu(v => !v)}
+                            title="Choose which monitor shows Live"
+                        >
+                            <i className="fa-solid fa-display"></i>
+                            <span>
+                                {liveOpen ? 'Live on ' : ''}{target?.label ?? 'No display'}
+                                {!liveOpen && target && <em> · {target.width}×{target.height}</em>}
+                            </span>
+                            <i className="fa-solid fa-chevron-down lc-screen-caret"></i>
+                        </button>
+                        {screenMenu && (
+                            <div className="lc-screen-menu">
+                                <div className="lc-screen-menu-head">Show Live on</div>
+                                {displays.map(d => (
+                                    <button key={String(d.id)} type="button" className={d.selected ? 'selected' : ''} onClick={() => selectDisplay(d.id)}>
+                                        <i className="fa-solid fa-display"></i>
+                                        <span className="lc-screen-menu-name">{d.label}{d.primary && <small>This screen</small>}</span>
+                                        <span className="lc-screen-menu-res">{d.width}×{d.height}</span>
+                                        {d.selected && <i className="fa-solid fa-check lc-screen-check"></i>}
+                                    </button>
+                                ))}
+                                {displays.length === 1 && <div className="lc-screen-menu-tip">Connect a projector or TV to see it here.</div>}
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {liveOpen ? (
+                    <button className="lc-btn-open-live is-open" onClick={closeLive} title="Close the Live window (Esc on the Live screen)">
+                        <i className="fa-solid fa-xmark"></i>
+                        Close Live
+                    </button>
+                ) : (
+                    <button className="lc-btn-open-live" onClick={openLive}>
+                        <span className="lc-live-dot" />
+                        Open Live Window
+                    </button>
+                )}
 
                 <label
                     className="lc-theme-toggle"

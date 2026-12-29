@@ -59,8 +59,25 @@ interface SlideContent {
 
 interface MediaContent {
     kind: 'media';
+    mediaType?: 'image' | 'video';
+    key?: number;
+    loop?: boolean;
     url: string;
     title: string;
+}
+
+type VideoCmd = { cmd: 'play' | 'pause' | 'seek'; time?: number };
+
+function applyVideoCmd(el: HTMLVideoElement, c: VideoCmd) {
+    if (c.time !== undefined) el.currentTime = c.time;
+    if (c.cmd === 'play') playWithSound(el);
+    if (c.cmd === 'pause') el.pause();
+}
+
+// Desktop app allows sound autoplay; a plain browser may refuse until someone clicks,
+// in which case play muted so the picture still runs.
+function playWithSound(el: HTMLVideoElement) {
+    el.play().catch(() => { el.muted = true; el.play().catch(() => {}); });
 }
 
 interface LiveState {
@@ -146,6 +163,38 @@ function LiveSlide({ content, outputRatio }: { content: SlideContent; outputRati
     );
 }
 
+function LiveVideo({ content, outputRatio, videoRef, onReady, onStatus }: {
+    content: MediaContent;
+    outputRatio: string;
+    videoRef: React.RefObject<HTMLVideoElement | null>;
+    onReady: (el: HTMLVideoElement) => void;
+    onStatus: (el: HTMLVideoElement, key: number | undefined) => void;
+}) {
+    const { containerRef, viewportRef } = useViewportRatio(outputRatio);
+    const report = (e: React.SyntheticEvent<HTMLVideoElement>) => onStatus(e.currentTarget, content.key);
+
+    return (
+        <div ref={containerRef} className="lc-live-output" style={{ background: '#000' }}>
+            <div ref={viewportRef} className="lc-output-viewport">
+                <video
+                    ref={videoRef}
+                    data-key={content.key}
+                    src={content.url}
+                    loop={!!content.loop}
+                    playsInline
+                    style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', background: '#000' }}
+                    onLoadedMetadata={e => onReady(e.currentTarget)}
+                    onTimeUpdate={report}
+                    onPlay={report}
+                    onPause={report}
+                    onSeeked={report}
+                    onEnded={report}
+                />
+            </div>
+        </div>
+    );
+}
+
 function LiveMedia({ content, outputRatio }: { content: MediaContent; outputRatio: string }) {
     const { containerRef, viewportRef } = useViewportRatio(outputRatio);
 
@@ -169,13 +218,62 @@ export default function Live() {
     const pendingRef    = useRef<LiveState | null>(null);
     const timerRef      = useRef<ReturnType<typeof setTimeout> | null>(null);
     const transitionRef = useRef<string>('fade');
+    const channelRef    = useRef<BroadcastChannel | null>(null);
+
+    // ── Video ──
+    const videoRef      = useRef<HTMLVideoElement | null>(null);
+    const videoKeyRef   = useRef<number | null>(null);   // key of the video being shown (or about to be)
+    const pendingCmdRef = useRef<VideoCmd | null>(null); // command that arrived before the video loaded
+    const volumeRef     = useRef(0.8);
+
+    const reportStatus = (el: HTMLVideoElement, key: number | null | undefined = videoKeyRef.current) => {
+        if (key !== videoKeyRef.current) return; // an outgoing video still fading out
+        channelRef.current?.postMessage({
+            type: 'video-status',
+            key,
+            time: el.currentTime,
+            duration: isFinite(el.duration) ? el.duration : 0,
+            paused: el.paused,
+            ended: el.ended,
+        });
+    };
+
+    const onVideoReady = (el: HTMLVideoElement) => {
+        el.volume = volumeRef.current;
+        const c = pendingCmdRef.current;
+        pendingCmdRef.current = null;
+        if (c) applyVideoCmd(el, c); else playWithSound(el); // Send Live = play from the start
+    };
 
     useEffect(() => {
         const channel = new BroadcastChannel(CHANNEL);
+        channelRef.current = channel;
 
         channel.onmessage = (e: MessageEvent) => {
+            if (e.data?.type === 'volume') {
+                volumeRef.current = e.data.value;
+                if (videoRef.current) videoRef.current.volume = e.data.value;
+                return;
+            }
+            if (e.data?.type === 'video-cmd') {
+                if (e.data.key !== videoKeyRef.current) return;
+                const c: VideoCmd = { cmd: e.data.cmd, time: e.data.time };
+                const el = videoRef.current;
+                if (el && el.readyState >= 1) applyVideoCmd(el, c); else pendingCmdRef.current = c;
+                return;
+            }
             if (e.data?.type === 'state') {
                 const next: LiveState = { content: e.data.content, outputRatio: e.data.outputRatio };
+                const nextVideoKey = next.content?.kind === 'media' && next.content.mediaType === 'video' ? (next.content.key ?? null) : null;
+
+                // Same video re-broadcast (e.g. a style change): update quietly, don't restart or fade
+                if (nextVideoKey !== null && nextVideoKey === videoKeyRef.current) {
+                    pendingRef.current = next;
+                    setDisplayState(next);
+                    return;
+                }
+                videoKeyRef.current = nextVideoKey;
+                pendingCmdRef.current = null;
                 const t = next.content?.kind === 'slide'
                     ? (next.content.textStyle?.transition ?? 'fade')
                     : 'fade';
@@ -202,8 +300,27 @@ export default function Live() {
 
         return () => {
             channel.close();
+            channelRef.current = null;
             if (timerRef.current) clearTimeout(timerRef.current);
         };
+    }, []);
+
+    // Tell the console a Live window is open (drives its Open/Close Live button)
+    useEffect(() => {
+        const ch = new BroadcastChannel(CHANNEL);
+        const alive = () => ch.postMessage({ type: 'live-alive' });
+        const bye = () => ch.postMessage({ type: 'live-bye' });
+        ch.onmessage = (e: MessageEvent) => { if (e.data?.type === 'live-close') window.close(); };
+        alive();
+        const id = setInterval(alive, 1000);
+        window.addEventListener('pagehide', bye);
+        return () => { clearInterval(id); window.removeEventListener('pagehide', bye); bye(); ch.close(); };
+    }, []);
+
+    // Heartbeat so the console keeps following even while paused
+    useEffect(() => {
+        const id = setInterval(() => { const el = videoRef.current; if (el) reportStatus(el, Number(el.dataset.key)); }, 500);
+        return () => clearInterval(id);
     }, []);
 
     // Desktop app: Esc closes this frameless fullscreen window (the endpoint 404s harmlessly in a browser).
@@ -225,6 +342,8 @@ export default function Live() {
 
     const inner = !content
         ? <div className="lc-live-output" />
+        : content.kind === 'media' && content.mediaType === 'video'
+            ? <LiveVideo key={content.key} content={content} outputRatio={outputRatio} videoRef={videoRef} onReady={onVideoReady} onStatus={reportStatus} />
         : content.kind === 'media'
             ? <LiveMedia content={content} outputRatio={outputRatio} />
             : <LiveSlide content={content} outputRatio={outputRatio} />;

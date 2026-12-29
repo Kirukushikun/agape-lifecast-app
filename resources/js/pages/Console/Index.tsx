@@ -198,24 +198,31 @@ export default function Index({ songFolders, uncategorizedSongs, verseFolders, s
     };
     const { textStyle, updateTextStyle }          = useTextStyle();
     const [volume, setVolume]                     = useState(0.8);
-    const [hasActiveAudio, setHasActiveAudio]     = useState(false);
     const [liveMedia, setLiveMedia]       = useState<MediaFile | null>(null);
     const [liveMediaKey, setLiveMediaKey] = useState(0);
-    const [scheduleMedia, setScheduleMedia] = useState<{ file: MediaFile; n: number } | null>(null);
+    // Image / video / audio staged in Preview (takes priority over song, verse and deck)
+    const [previewMedia, setPreviewMedia] = useState<MediaFile | null>(null);
+    const [previewMediaKey, setPreviewMediaKey] = useState(0);
 
     const handleMediaLive = (file: MediaFile | null) => {
         setLiveMedia(file);
         if (file) setLiveMediaKey(k => k + 1);
     };
 
-    const handleVerseSelect = (verse: SavedVerse) => { setSelectedVerse(verse); setSelectedDeck(null); };
+    // Picking media (even the same one again) loads it fresh into Preview
+    const handleMediaPreview = (file: MediaFile) => {
+        setPreviewMedia(file);
+        setPreviewMediaKey(k => k + 1);
+    };
+
+    const handleVerseSelect = (verse: SavedVerse) => { setSelectedVerse(verse); setSelectedDeck(null); setPreviewMedia(null); };
 
     const handleVerseThemeChange = (themeId: number | null, theme: { css_bg: string; text_color: string } | null) => {
         if (!selectedVerse) return;
         setSelectedVerse({ ...selectedVerse, theme_id: themeId, theme });
     };
-    const handleSongSelect  = () => { setSelectedVerse(null); setSelectedDeck(null); };
-    const handleDeckSelect  = (deck: SlideDeck | null) => { setSelectedDeck(deck); setSelectedVerse(null); };
+    const handleSongSelect  = () => { setSelectedVerse(null); setSelectedDeck(null); setPreviewMedia(null); };
+    const handleDeckSelect  = (deck: SlideDeck | null) => { setSelectedDeck(deck); setSelectedVerse(null); setPreviewMedia(null); };
 
     const handleScheduleItemClick = (type: string, schedulableId: number) => {
         if (type === 'Song') {
@@ -230,12 +237,7 @@ export default function Index({ songFolders, uncategorizedSongs, verseFolders, s
             if (deck) handleDeckSelect(deck);
         } else if (type === 'MediaFile') {
             const file = [...uncategorizedMedia, ...mediaFolders.flatMap(f => f.files)].find(m => m.id === schedulableId);
-            if (!file) return;
-            if (file.type === 'video') {
-                window.open(file.url, '_blank', 'noopener,noreferrer');
-            } else {
-                setScheduleMedia(prev => ({ file, n: (prev?.n ?? 0) + 1 }));
-            }
+            if (file) handleMediaPreview(file);
         }
     };
 
@@ -261,19 +263,17 @@ export default function Index({ songFolders, uncategorizedSongs, verseFolders, s
                     onVerseSelect={handleVerseSelect}
                     onSongSelect={handleSongSelect}
                     onDeckSelect={handleDeckSelect}
-                    volume={volume}
-                    onHasAudioChange={setHasActiveAudio}
-                    onMediaLive={handleMediaLive}
-                    liveMedia={liveMedia}
-                    scheduleMedia={scheduleMedia}
+                    activeMediaId={previewMedia?.id ?? null}
+                    onMediaSelect={handleMediaPreview}
                 />
                 <PreviewArea
                     selectedSong={selectedSong}
                     selectedVerse={selectedVerse}
                     selectedDeck={selectedDeck}
+                    previewMedia={previewMedia}
+                    previewMediaKey={previewMediaKey}
                     volume={volume}
                     onVolumeChange={setVolume}
-                    hasActiveAudio={hasActiveAudio}
                     liveMedia={liveMedia}
                     liveMediaKey={liveMediaKey}
                     onMediaLive={handleMediaLive}
